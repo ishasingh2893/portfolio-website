@@ -38,11 +38,27 @@ def handler(event, context):
     if not page.startswith("/"):
         page = "/" + page
 
-    day = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    request_context = event.get("requestContext") or {}
+    http_context = request_context.get("http") or {}
+    source_ip = http_context.get("sourceIp") or (request_context.get("identity") or {}).get("sourceIp")
+    if not isinstance(source_ip, str) or not source_ip:
+        source_ip = "unknown"
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    day = now.date().isoformat()
+    expires_at = int((now + datetime.timedelta(days=90)).timestamp())
     table.update_item(
         Key={"day": day, "page": page},
-        UpdateExpression="ADD #count :one",
-        ExpressionAttributeNames={"#count": "views"},
-        ExpressionAttributeValues={":one": 1},
+        UpdateExpression="SET #expiry = :expiry ADD #count :one, #ips :ip_set",
+        ExpressionAttributeNames={
+            "#count": "views",
+            "#ips": "ipAddresses",
+            "#expiry": "expiresAt",
+        },
+        ExpressionAttributeValues={
+            ":one": 1,
+            ":ip_set": {source_ip},
+            ":expiry": expires_at,
+        },
     )
     return {"statusCode": 204, "headers": response_headers, "body": ""}

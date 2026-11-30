@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Privacy-minimal aggregate page view counter for the portfolio.
+Description: Aggregate portfolio page views with short-lived source IP summaries.
 
 Parameters:
   AllowedOrigin:
@@ -26,6 +26,9 @@ Resources:
           KeyType: RANGE
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: false
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
 
   VisitFunction:
     Type: AWS::Serverless::Function
