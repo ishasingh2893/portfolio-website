@@ -1,0 +1,71 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Privacy-minimal aggregate page view counter for the portfolio.
+
+Parameters:
+  AllowedOrigin:
+    Type: String
+    Default: https://www.ishasingh.cv
+    Description: Exact public website origin allowed to submit page views.
+
+Resources:
+  VisitsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${AWS::StackName}-visits'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: day
+          AttributeType: S
+        - AttributeName: page
+          AttributeType: S
+      KeySchema:
+        - AttributeName: day
+          KeyType: HASH
+        - AttributeName: page
+          KeyType: RANGE
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: false
+
+  VisitFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.12
+      Handler: lambda_function.handler
+      Policies:
+        - DynamoDBWritePolicy:
+            TableName: !Ref VisitsTable
+      Timeout: 5
+      MemorySize: 128
+      CodeUri: .
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref VisitsTable
+          ALLOWED_ORIGIN: !Ref AllowedOrigin
+
+      Events:
+        Visit:
+          Type: HttpApi
+          Properties:
+            Path: /visit
+            Method: POST
+            ApiId: !Ref VisitApi
+
+  VisitApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref AllowedOrigin
+        AllowMethods:
+          - POST
+        AllowHeaders:
+          - content-type
+        MaxAge: 86400
+
+Outputs:
+  VisitApiUrl:
+    Description: Full endpoint URL for dist/visit-counter.js.
+    Value: !Sub 'https://${VisitApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/visit'
+  VisitsTableName:
+    Value: !Ref VisitsTable
