@@ -85,6 +85,14 @@ def handler(event, context):
     now = datetime.datetime.now(datetime.timezone.utc)
     day = now.date().isoformat()
     expires_at = int((now + datetime.timedelta(days=90)).timestamp())
+    # DynamoDB cannot update a nested map key before the parent map exists.
+    # Initialize it without replacing counts written by a concurrent request.
+    table.update_item(
+        Key={"day": day, "page": page},
+        UpdateExpression="SET #ipviews = if_not_exists(#ipviews, :empty)",
+        ExpressionAttributeNames={"#ipviews": "viewsByIp"},
+        ExpressionAttributeValues={":empty": {}},
+    )
     table.update_item(
         Key={"day": day, "page": page},
         UpdateExpression="SET #expiry = :expiry, #ipviews.#ip = if_not_exists(#ipviews.#ip, :zero) + :one ADD #count :one, #ips :ip_set",
