@@ -47,7 +47,7 @@
       <div class="card"><span class="card-label">Distinct source IPs</span><strong class="card-value" id="ip-count">—</strong></div>
     </section>
     <p id="status" role="status" aria-live="polite">Loading visit data…</p>
-    <p class="subtitle">Per-IP visit counts are recorded from the analytics update forward. Earlier aggregate rows show “Not recorded.”</p>
+    <p class="subtitle">For older rows, 1 is the confirmed minimum per IP; the actual count may be higher.</p>
     <div class="table-wrap">
       <table>
         <thead><tr><th>Day</th><th>Page</th><th>IP address</th><th>Visits from IP</th></tr></thead>
@@ -79,7 +79,7 @@
           row.append(cell(item.day || ""));
           row.append(cell(item.page || "/"));
           row.append(cell(item.ipAddress || "—", "ips"));
-          row.append(cell(item.visits == null ? "Not recorded" : String(item.visits), "count"));
+          row.append(cell(item.visits == null ? "1" : String(item.visits), "count"));
           rowsNode.append(row);
         }
         document.getElementById("total-views").textContent = Number(data.totalViews || 0).toLocaleString();
