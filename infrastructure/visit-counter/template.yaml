@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Aggregate portfolio page views with short-lived source IP summaries.
+Description: Aggregate portfolio page views with short-lived source IP summaries and a public dashboard API.
 
 Parameters:
   AllowedOrigin:
@@ -38,6 +38,8 @@ Resources:
       Policies:
         - DynamoDBWritePolicy:
             TableName: !Ref VisitsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref VisitsTable
       Timeout: 5
       MemorySize: 128
       CodeUri: .
@@ -53,6 +55,12 @@ Resources:
             Path: /visit
             Method: POST
             ApiId: !Ref VisitApi
+        Stats:
+          Type: HttpApi
+          Properties:
+            Path: /stats
+            Method: GET
+            ApiId: !Ref VisitApi
 
   VisitApi:
     Type: AWS::Serverless::HttpApi
@@ -62,6 +70,7 @@ Resources:
           - !Ref AllowedOrigin
         AllowMethods:
           - POST
+          - GET
         AllowHeaders:
           - content-type
         MaxAge: 86400
@@ -70,5 +79,8 @@ Outputs:
   VisitApiUrl:
     Description: Full endpoint URL for dist/visit-counter.js.
     Value: !Sub 'https://${VisitApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/visit'
+  StatsApiUrl:
+    Description: Public read-only endpoint used by the visits dashboard.
+    Value: !Sub 'https://${VisitApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/stats'
   VisitsTableName:
     Value: !Ref VisitsTable
