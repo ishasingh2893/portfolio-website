@@ -28,26 +28,40 @@ def handler(event, context):
 
     if method == "GET":
         rows = []
-        scan_args = {"ProjectionExpression": "#day, #page, #views, #ips",
+        total_views = 0
+        tracked_ip_views = 0
+        all_ips = set()
+        scan_args = {"ProjectionExpression": "#day, #page, #views, #ips, #ipviews",
                      "ExpressionAttributeNames": {
-                         "#day": "day", "#page": "page", "#views": "views", "#ips": "ipAddresses"
+                         "#day": "day", "#page": "page", "#views": "views",
+                         "#ips": "ipAddresses", "#ipviews": "viewsByIp"
                      }}
         while True:
             result = table.scan(**scan_args)
             for item in result.get("Items", []):
-                rows.append({
-                    "day": item.get("day", ""),
-                    "page": item.get("page", "/"),
-                    "views": int(item.get("views", 0)),
-                    "ipAddresses": sorted(item.get("ipAddresses", set())),
-                })
+                day = item.get("day", "")
+                page = item.get("page", "/")
+                total_views += int(item.get("views", 0))
+                ip_view_counts = item.get("viewsByIp", {})
+                ips = set(item.get("ipAddresses", set())) | set(ip_view_counts)
+                all_ips.update(ips)
+                tracked_ip_views += sum(int(count) for count in ip_view_counts.values())
+                for ip in sorted(ips):
+                    rows.append({
+                        "day": day,
+                        "page": page,
+                        "ipAddress": ip,
+                        "visits": int(ip_view_counts[ip]) if ip in ip_view_counts else None,
+                    })
             last_key = result.get("LastEvaluatedKey")
             if not last_key:
                 break
             scan_args["ExclusiveStartKey"] = last_key
-        rows.sort(key=lambda row: (row["day"], row["page"]), reverse=True)
+        rows.sort(key=lambda row: (row["day"], row["page"], row["ipAddress"]), reverse=True)
         return {"statusCode": 200, "headers": response_headers,
-                "body": json.dumps({"items": rows})}
+                "body": json.dumps({"items": rows, "totalViews": total_views,
+                                    "trackedIpViews": tracked_ip_views,
+                                    "distinctIpCount": len(all_ips)})}
 
     body = event.get("body") or "{}"
     if event.get("isBase64Encoded"):
@@ -73,14 +87,17 @@ def handler(event, context):
     expires_at = int((now + datetime.timedelta(days=90)).timestamp())
     table.update_item(
         Key={"day": day, "page": page},
-        UpdateExpression="SET #expiry = :expiry ADD #count :one, #ips :ip_set",
+        UpdateExpression="SET #expiry = :expiry, #ipviews.#ip = if_not_exists(#ipviews.#ip, :zero) + :one ADD #count :one, #ips :ip_set",
         ExpressionAttributeNames={
             "#count": "views",
             "#ips": "ipAddresses",
             "#expiry": "expiresAt",
+            "#ipviews": "viewsByIp",
+            "#ip": source_ip,
         },
         ExpressionAttributeValues={
             ":one": 1,
+            ":zero": 0,
             ":ip_set": {source_ip},
             ":expiry": expires_at,
         },

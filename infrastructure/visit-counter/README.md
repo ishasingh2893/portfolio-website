@@ -1,8 +1,8 @@
 # Aggregate visit counter and public dashboard
 
-This stack accepts page paths from the portfolio and increments daily totals in DynamoDB. Each daily page row also holds a set of source IP addresses seen for that page. It does not store individual visit records, referrers, user agents, cookies, or visitor identifiers. Rows expire 90 days after the latest hit for that day and page. The API service necessarily sees network metadata while handling requests; API access logging is not enabled. IP addresses can identify a network connection, not reliably a person or device, and can be shared or change over time.
+This stack accepts page paths from the portfolio and increments daily totals in DynamoDB. Each daily page row tracks a count for each source IP address, as well as the aggregate total. It does not store individual visit records, referrers, user agents, cookies, or visitor identifiers. Rows expire 90 days after the latest hit for that day and page. The API service necessarily sees network metadata while handling requests; API access logging is not enabled. IP addresses can identify a network connection, not reliably a person or device, and can be shared or change over time.
 
-The `/visits/` dashboard reads the aggregate rows from a public read-only API route. It is not linked from the portfolio homepage and is marked `noindex`, but anyone who discovers the dashboard or API URL can view the counts and source IP address sets. Do not use this setup if those IP addresses should be private.
+The `/visits/` dashboard reads the daily page and per-IP counts from a public read-only API route. It is not linked from the portfolio homepage and is marked `noindex`, but anyone who discovers the dashboard or API URL can view the counts and source IP addresses. Per-IP counts begin when the updated Lambda is deployed; the earlier aggregate rows cannot be split into per-IP counts retroactively.
 
 ## Deploy
 

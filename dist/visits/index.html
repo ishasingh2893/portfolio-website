@@ -43,13 +43,14 @@
     </header>
     <section class="cards" aria-label="Summary">
       <div class="card"><span class="card-label">Total views</span><strong class="card-value" id="total-views">—</strong></div>
-      <div class="card"><span class="card-label">Page and day rows</span><strong class="card-value" id="row-count">—</strong></div>
+      <div class="card"><span class="card-label">IP / day / page rows</span><strong class="card-value" id="row-count">—</strong></div>
       <div class="card"><span class="card-label">Distinct source IPs</span><strong class="card-value" id="ip-count">—</strong></div>
     </section>
     <p id="status" role="status" aria-live="polite">Loading visit data…</p>
+    <p class="subtitle">Per-IP visit counts are recorded from the analytics update forward. Earlier aggregate rows show “Not recorded.”</p>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Day</th><th>Page</th><th>Views</th><th>Source IP addresses</th></tr></thead>
+        <thead><tr><th>Day</th><th>Page</th><th>IP address</th><th>Visits from IP</th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
     </div>
@@ -73,22 +74,17 @@
         const data = await response.json();
         const items = Array.isArray(data.items) ? data.items : [];
         rowsNode.replaceChildren();
-        let views = 0;
-        const ips = new Set();
         for (const item of items) {
-          views += Number(item.views) || 0;
-          const addresses = Array.isArray(item.ipAddresses) ? item.ipAddresses : [];
-          addresses.forEach(ip => ips.add(ip));
           const row = document.createElement("tr");
           row.append(cell(item.day || ""));
           row.append(cell(item.page || "/"));
-          row.append(cell(String(item.views ?? 0), "count"));
-          row.append(cell(addresses.join(", ") || "—", "ips"));
+          row.append(cell(item.ipAddress || "—", "ips"));
+          row.append(cell(item.visits == null ? "Not recorded" : String(item.visits), "count"));
           rowsNode.append(row);
         }
-        document.getElementById("total-views").textContent = views.toLocaleString();
+        document.getElementById("total-views").textContent = Number(data.totalViews || 0).toLocaleString();
         document.getElementById("row-count").textContent = items.length.toLocaleString();
-        document.getElementById("ip-count").textContent = ips.size.toLocaleString();
+        document.getElementById("ip-count").textContent = Number(data.distinctIpCount || 0).toLocaleString();
         statusNode.textContent = `Updated ${new Date().toLocaleString()}`;
       } catch (error) {
         statusNode.className = "error";
