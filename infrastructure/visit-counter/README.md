@@ -4,6 +4,10 @@ This stack accepts page paths from the portfolio and increments daily totals in 
 
 The `/visits/` dashboard reads the daily page and per-IP counts from a public read-only API route. It is not linked from the portfolio homepage and is marked `noindex`, but anyone who discovers the dashboard or API URL can view the counts and source IP addresses. Per-IP counts begin when the updated Lambda is deployed; the earlier aggregate rows cannot be split into per-IP counts retroactively.
 
+Loading the dashboard reads saved locations from DynamoDB and makes no Abstract requests. Clicking an IP without a saved result calls `/ip-info` for approximate location, company, ASN, and network risk flags from Abstract IP Intelligence. The Lambda reads `isha-portfolio/abstract-api-key` from Secrets Manager and saves each unique IP's first lookup in a separate DynamoDB table. Subsequent loads and clicks reuse that saved result without another Abstract request. Results remain cached until explicitly removed, so they may become stale if an IP is reassigned. The endpoint accepts only public IPs already present in the visits table. Abstract results are estimates and do not identify a person. The dashboard and lookup endpoint are public.
+
+The lookup also checks the Regional Internet Registry through RDAP for the address block's registered organization, its mailing address, and range. This distinguishes the registered holder from the routed ASN and Abstract's company classification. The mailing address does not establish the visitor's location, and a registered organization does not identify the person or device that visited.
+
 ## Deploy
 
 Requirements: AWS CLI v2, AWS SAM CLI, and an authenticated AWS CLI session. In this folder:

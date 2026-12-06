@@ -21,12 +21,18 @@
     .card-label { color: var(--muted); font-size: 13px; }
     .card-value { display: block; font-size: 30px; font-weight: 600; letter-spacing: -.03em; margin-top: 6px; }
     .table-wrap { overflow-x: auto; background: white; border: 1px solid var(--line); border-radius: 12px; }
-    table { border-collapse: collapse; width: 100%; min-width: 640px; }
+    table { border-collapse: collapse; width: 100%; min-width: 820px; }
     th, td { text-align: left; padding: 14px 18px; border-bottom: 1px solid var(--line); vertical-align: top; }
     th { color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
     tbody tr:last-child td { border-bottom: 0; }
     td.count { font-variant-numeric: tabular-nums; font-weight: 600; }
     .ips { color: #51534d; font: 13px/1.7 ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .ip-button { border: 0; border-radius: 0; padding: 0; color: var(--accent); background: none; font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+    .details-row td { background: #f6f7f3; }
+    .details-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px 24px; }
+    .detail-label { display: block; color: var(--muted); font-size: 12px; }
+    .registered-address { white-space: pre-line; }
+    .lookup-age { margin: 14px 0 0; color: var(--muted); font-size: 12px; }
     #status { min-height: 24px; color: var(--muted); margin: 12px 2px; }
     #status.error { color: #a3362b; }
     @media (max-width: 640px) { main { margin: 32px auto; } header { align-items: start; flex-direction: column; } .cards { grid-template-columns: 1fr; gap: 10px; } .card { padding: 15px 18px; } .card-value { font-size: 26px; } }
@@ -47,24 +53,97 @@
       <div class="card"><span class="card-label">Distinct source IPs</span><strong class="card-value" id="ip-count">—</strong></div>
     </section>
     <p id="status" role="status" aria-live="polite">Loading visit data…</p>
-    <p class="subtitle">For older rows, 1 is the confirmed minimum per IP; the actual count may be higher.</p>
+    <p class="subtitle">Saved locations appear automatically; click an IP to look up missing details. Locations are approximate. For older rows, 1 is the confirmed minimum per IP; the actual count may be higher.</p>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Day</th><th>Page URL</th><th>IP address</th><th>Visits from IP</th></tr></thead>
+        <thead><tr><th>Day</th><th>Page URL</th><th>IP address</th><th>Location (approximate)</th><th>Visits from IP</th></tr></thead>
         <tbody id="rows"></tbody>
       </table>
     </div>
   </main>
   <script>
     const STATS_API_URL = "https://1kca82pqzk.execute-api.us-east-2.amazonaws.com/stats";
+    const IP_INFO_API_URL = "https://1kca82pqzk.execute-api.us-east-2.amazonaws.com/ip-info";
     const statusNode = document.getElementById("status");
     const rowsNode = document.getElementById("rows");
+    const lookupRequests = new Map();
+    let locationCellsByIp = new Map();
     const cell = (value, className) => {
       const td = document.createElement("td");
       if (className) td.className = className;
       td.textContent = value;
       return td;
     };
+    function fetchIpInfo(ip) {
+      if (!lookupRequests.has(ip)) {
+        const request = fetch(`${IP_INFO_API_URL}?ip=${encodeURIComponent(ip)}`)
+          .then(response => {
+            if (!response.ok) throw new Error(`Lookup failed (${response.status})`);
+            return response.json();
+          });
+        lookupRequests.set(ip, request);
+        request.catch(() => lookupRequests.delete(ip));
+      }
+      return lookupRequests.get(ip);
+    }
+    function showIpDetails(button, row, ip) {
+      let detailsRow = row.nextElementSibling;
+      if (detailsRow?.classList.contains("details-row")) {
+        detailsRow.hidden = !detailsRow.hidden;
+        button.setAttribute("aria-expanded", String(!detailsRow.hidden));
+        return;
+      }
+      detailsRow = document.createElement("tr");
+      detailsRow.className = "details-row";
+      const detailsCell = document.createElement("td");
+      detailsCell.colSpan = 5;
+      detailsCell.textContent = "Looking up IP details…";
+      detailsRow.append(detailsCell);
+      row.after(detailsRow);
+      button.setAttribute("aria-expanded", "true");
+      fetchIpInfo(ip).then(data => {
+        const details = data.details || {};
+        const location = [details.city, details.region, details.country].filter(Boolean).join(", ") || "Unavailable";
+        for (const locationCell of locationCellsByIp.get(ip) || []) locationCell.textContent = location;
+        const fields = [
+          ["Registered organization (RDAP)", details.registeredTo],
+          ["Registered organization address", details.registeredAddress],
+          ["Registered IP range", details.registeredRange],
+          ["Location (approximate)", [details.city, details.region, details.country].filter(Boolean).join(", ")],
+          ["Abstract company", details.organization],
+          ["Routing ASN", details.asn ? `AS${details.asn}` : null],
+          ["Routing network", details.asOrganization],
+          ["Network type (Abstract)", details.asType],
+          ["VPN signal (Abstract)", details.isVpn == null ? null : details.isVpn ? "Flagged" : "Not flagged"],
+          ["Proxy signal (Abstract)", details.isProxy == null ? null : details.isProxy ? "Flagged" : "Not flagged"],
+          ["Tor signal (Abstract)", details.isTor == null ? null : details.isTor ? "Flagged" : "Not flagged"],
+          ["Hosting signal (Abstract)", details.isHosting == null ? null : details.isHosting ? "Flagged" : "Not flagged"],
+          ["Mobile signal (Abstract)", details.isMobile == null ? null : details.isMobile ? "Flagged" : "Not flagged"],
+        ];
+        const grid = document.createElement("div");
+        grid.className = "details-grid";
+        for (const [label, value] of fields) {
+          const item = document.createElement("div");
+          const labelNode = document.createElement("span");
+          labelNode.className = "detail-label";
+          labelNode.textContent = label;
+          const valueNode = document.createElement("strong");
+          if (label === "Registered organization address") valueNode.className = "registered-address";
+          valueNode.textContent = value || "—";
+          item.append(labelNode, valueNode);
+          grid.append(item);
+        }
+        detailsCell.replaceChildren(grid);
+        if (data.lookedUpAt) {
+          const age = document.createElement("p");
+          age.className = "lookup-age";
+          age.textContent = `Abstract lookup saved ${new Date(data.lookedUpAt).toLocaleString()}; details may change over time.`;
+          detailsCell.append(age);
+        }
+      }).catch(error => {
+        detailsCell.textContent = `Could not load IP details: ${error.message}`;
+      });
+    }
     async function loadStats() {
       statusNode.className = "";
       statusNode.textContent = "Loading visit data…";
@@ -73,12 +152,28 @@
         if (!response.ok) throw new Error(`Request failed (${response.status})`);
         const data = await response.json();
         const items = Array.isArray(data.items) ? data.items : [];
+        locationCellsByIp = new Map();
         rowsNode.replaceChildren();
         for (const item of items) {
           const row = document.createElement("tr");
           row.append(cell(item.day || ""));
           row.append(cell(`https://www.ishasingh.cv${item.page || "/"}`));
-          row.append(cell(item.ipAddress || "—", "ips"));
+          const ipCell = document.createElement("td");
+          ipCell.className = "ips";
+          const ipButton = document.createElement("button");
+          ipButton.type = "button";
+          ipButton.className = "ip-button";
+          ipButton.textContent = item.ipAddress || "—";
+          ipButton.setAttribute("aria-expanded", "false");
+          ipButton.addEventListener("click", () => showIpDetails(ipButton, row, item.ipAddress));
+          ipCell.append(ipButton);
+          row.append(ipCell);
+          const locationCell = cell(item.location || (item.ipAddress ? "Click IP to look up" : "—"));
+          row.append(locationCell);
+          if (item.ipAddress) {
+            if (!locationCellsByIp.has(item.ipAddress)) locationCellsByIp.set(item.ipAddress, []);
+            locationCellsByIp.get(item.ipAddress).push(locationCell);
+          }
           row.append(cell(item.visits == null ? "1" : String(item.visits), "count"));
           rowsNode.append(row);
         }

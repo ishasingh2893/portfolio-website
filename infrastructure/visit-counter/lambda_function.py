@@ -1,13 +1,135 @@
 import base64
 import datetime
+import ipaddress
 import json
 import os
 import re
+from urllib.parse import urlencode
+from urllib.request import urlopen
 
 import boto3
+from boto3.dynamodb.conditions import Attr
 
 table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+ip_cache = boto3.resource("dynamodb").Table(os.environ["IP_LOOKUP_CACHE_TABLE"])
 ALLOWED_ORIGIN = os.environ["ALLOWED_ORIGIN"]
+
+
+def registered_network(ip):
+    try:
+        with urlopen(f"https://rdap.org/ip/{ip}", timeout=4) as response:
+            record = json.load(response)
+        organization = None
+        registered_address = None
+        for entity in record.get("entities", []):
+            if "registrant" not in entity.get("roles", []):
+                continue
+            vcard = entity.get("vcardArray") or [None, []]
+            organization = next((field[3] for field in vcard[1]
+                                 if field[0] == "fn"), None)
+            registered_address = next((field[1].get("label") for field in vcard[1]
+                                       if field[0] == "adr"), None)
+            if organization:
+                break
+        return {key: value for key, value in {
+            "registeredTo": organization,
+            "registeredAddress": registered_address,
+            "registeredRange": " – ".join(filter(None, [
+                record.get("startAddress"), record.get("endAddress")
+            ])),
+        }.items() if value}
+    except Exception:
+        return {}
+
+
+def ip_info(event, response_headers):
+    raw_ip = (event.get("queryStringParameters") or {}).get("ip", "")
+    try:
+        address = ipaddress.ip_address(raw_ip)
+        if not address.is_global:
+            raise ValueError("Not a public IP address")
+    except ValueError:
+        return {"statusCode": 400, "headers": response_headers, "body": '{"error":"Invalid IP address"}'}
+    ip = str(address)
+
+    # Only enrich addresses already recorded by this portfolio.
+    scan_args = {
+        "FilterExpression": Attr("ipAddresses").contains(ip),
+        "ProjectionExpression": "#day",
+        "ExpressionAttributeNames": {"#day": "day"},
+    }
+    found = False
+    while True:
+        result = table.scan(**scan_args)
+        if result.get("Items"):
+            found = True
+            break
+        last_key = result.get("LastEvaluatedKey")
+        if not last_key:
+            break
+        scan_args["ExclusiveStartKey"] = last_key
+    if not found:
+        return {"statusCode": 404, "headers": response_headers, "body": '{"error":"IP not found in visits"}'}
+
+    cached = ip_cache.get_item(Key={"ip": ip}).get("Item")
+    if cached:
+        details = dict(cached["details"])
+        if "asn" in details:
+            details["asn"] = int(details["asn"])
+        looked_up_at = cached.get("lookedUpAt")
+        if "registeredTo" not in details:
+            registration = registered_network(ip)
+            if registration:
+                details.update(registration)
+                ip_cache.update_item(
+                    Key={"ip": ip},
+                    UpdateExpression="SET #details = :details",
+                    ExpressionAttributeNames={"#details": "details"},
+                    ExpressionAttributeValues={":details": details},
+                )
+    else:
+        secret = boto3.client("secretsmanager").get_secret_value(
+            SecretId=os.environ["ABSTRACT_SECRET_ID"]
+        )["SecretString"]
+        url = "https://ip-intelligence.abstractapi.com/v1?" + urlencode({
+            "api_key": secret, "ip_address": ip
+        })
+        try:
+            with urlopen(url, timeout=4) as response:
+                result = json.load(response)
+        except Exception:
+            return {"statusCode": 502, "headers": response_headers,
+                    "body": '{"error":"IP lookup is temporarily unavailable"}'}
+        if not isinstance(result, dict) or result.get("error"):
+            return {"statusCode": 502, "headers": response_headers,
+                    "body": '{"error":"IP lookup is temporarily unavailable"}'}
+        location = result.get("location") or {}
+        asn = result.get("asn") or {}
+        company = result.get("company") or {}
+        security = result.get("security") or {}
+        details = {key: value for key, value in {
+            "city": location.get("city"),
+            "region": location.get("region"),
+            "country": location.get("country"),
+            "countryCode": location.get("country_code"),
+            "organization": company.get("name"),
+            "organizationType": company.get("type"),
+            "asn": asn.get("asn"),
+            "asOrganization": asn.get("name"),
+            "asType": asn.get("type"),
+            "isVpn": security.get("is_vpn"),
+            "isProxy": security.get("is_proxy"),
+            "isTor": security.get("is_tor"),
+            "isHosting": security.get("is_hosting"),
+            "isMobile": security.get("is_mobile"),
+        }.items() if value is not None}
+        details.update(registered_network(ip))
+        looked_up_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        ip_cache.put_item(Item={"ip": ip, "details": details,
+                                "lookedUpAt": looked_up_at})
+    return {"statusCode": 200, "headers": response_headers,
+            "body": json.dumps({"ipAddress": ip, "details": details,
+                                "lookedUpAt": looked_up_at})}
 
 
 def handler(event, context):
@@ -26,11 +148,15 @@ def handler(event, context):
     if origin != ALLOWED_ORIGIN:
         return {"statusCode": 403, "headers": response_headers, "body": "{}"}
 
+    if method == "GET" and event.get("rawPath") == "/ip-info":
+        return ip_info(event, response_headers)
+
     if method == "GET":
         rows = []
         total_views = 0
         tracked_ip_views = 0
         all_ips = set()
+        locations = {}
         scan_args = {"ProjectionExpression": "#day, #page, #views, #ips, #ipviews",
                      "ExpressionAttributeNames": {
                          "#day": "day", "#page": "page", "#views": "views",
@@ -47,11 +173,19 @@ def handler(event, context):
                 all_ips.update(ips)
                 tracked_ip_views += sum(int(count) for count in ip_view_counts.values())
                 for ip in sorted(ips):
+                    if ip not in locations:
+                        cached_lookup = ip_cache.get_item(Key={"ip": ip}).get("Item")
+                        cached_details = (cached_lookup or {}).get("details") or {}
+                        locations[ip] = ", ".join(filter(None, [
+                            cached_details.get("city"), cached_details.get("region"),
+                            cached_details.get("country")
+                        ])) or None
                     rows.append({
                         "day": day,
                         "page": page,
                         "ipAddress": ip,
                         "visits": int(ip_view_counts[ip]) if ip in ip_view_counts else None,
+                        "location": locations[ip],
                     })
             last_key = result.get("LastEvaluatedKey")
             if not last_key:

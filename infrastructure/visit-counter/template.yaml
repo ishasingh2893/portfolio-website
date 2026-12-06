@@ -30,6 +30,18 @@ Resources:
         AttributeName: expiresAt
         Enabled: true
 
+  IpLookupCache:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${AWS::StackName}-ip-lookups'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: ip
+          AttributeType: S
+      KeySchema:
+        - AttributeName: ip
+          KeyType: HASH
+
   VisitFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -40,13 +52,21 @@ Resources:
             TableName: !Ref VisitsTable
         - DynamoDBReadPolicy:
             TableName: !Ref VisitsTable
-      Timeout: 5
+        - DynamoDBCrudPolicy:
+            TableName: !Ref IpLookupCache
+        - Statement:
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:isha-portfolio/abstract-api-key-*'
+      Timeout: 15
       MemorySize: 128
       CodeUri: .
       Environment:
         Variables:
           TABLE_NAME: !Ref VisitsTable
           ALLOWED_ORIGIN: !Ref AllowedOrigin
+          IP_LOOKUP_CACHE_TABLE: !Ref IpLookupCache
+          ABSTRACT_SECRET_ID: isha-portfolio/abstract-api-key
 
       Events:
         Visit:
@@ -59,6 +79,12 @@ Resources:
           Type: HttpApi
           Properties:
             Path: /stats
+            Method: GET
+            ApiId: !Ref VisitApi
+        IpInfo:
+          Type: HttpApi
+          Properties:
+            Path: /ip-info
             Method: GET
             ApiId: !Ref VisitApi
 
@@ -82,5 +108,8 @@ Outputs:
   StatsApiUrl:
     Description: Public read-only endpoint used by the visits dashboard.
     Value: !Sub 'https://${VisitApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/stats'
+  IpInfoApiUrl:
+    Description: On-demand Abstract IP details endpoint used by the visits dashboard.
+    Value: !Sub 'https://${VisitApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/ip-info'
   VisitsTableName:
     Value: !Ref VisitsTable
