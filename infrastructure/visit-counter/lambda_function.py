@@ -9,9 +9,12 @@ from urllib.request import urlopen
 
 import boto3
 from boto3.dynamodb.conditions import Attr
+from botocore.exceptions import ClientError
 
 table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
 ip_cache = boto3.resource("dynamodb").Table(os.environ["IP_LOOKUP_CACHE_TABLE"])
+sessions = boto3.resource("dynamodb").Table(os.environ["SESSIONS_TABLE"])
+dynamodb = boto3.client("dynamodb")
 ALLOWED_ORIGIN = os.environ["ALLOWED_ORIGIN"]
 
 
@@ -157,10 +160,11 @@ def handler(event, context):
         tracked_ip_views = 0
         all_ips = set()
         locations = {}
-        scan_args = {"ProjectionExpression": "#day, #page, #views, #ips, #ipviews",
+        scan_args = {"ProjectionExpression": "#day, #page, #views, #ips, #ipviews, #visited, #spent",
                      "ExpressionAttributeNames": {
                          "#day": "day", "#page": "page", "#views": "views",
-                         "#ips": "ipAddresses", "#ipviews": "viewsByIp"
+                         "#ips": "ipAddresses", "#ipviews": "viewsByIp",
+                         "#visited": "lastVisitedAtByIp", "#spent": "timeSpentSecondsByIp"
                      }}
         while True:
             result = table.scan(**scan_args)
@@ -169,6 +173,8 @@ def handler(event, context):
                 page = item.get("page", "/")
                 total_views += int(item.get("views", 0))
                 ip_view_counts = item.get("viewsByIp", {})
+                last_visited_by_ip = item.get("lastVisitedAtByIp", {})
+                time_spent_by_ip = item.get("timeSpentSecondsByIp", {})
                 ips = set(item.get("ipAddresses", set())) | set(ip_view_counts)
                 all_ips.update(ips)
                 tracked_ip_views += sum(int(count) for count in ip_view_counts.values())
@@ -185,6 +191,8 @@ def handler(event, context):
                         "page": page,
                         "ipAddress": ip,
                         "visits": int(ip_view_counts[ip]) if ip in ip_view_counts else None,
+                        "lastVisitedAt": last_visited_by_ip.get(ip),
+                        "timeSpentSeconds": int(time_spent_by_ip.get(ip, 0)),
                         "location": locations[ip],
                     })
             last_key = result.get("LastEvaluatedKey")
@@ -201,8 +209,10 @@ def handler(event, context):
     if event.get("isBase64Encoded"):
         body = base64.b64decode(body).decode("utf-8")
     try:
-        page = json.loads(body).get("page", "/")
+        payload = json.loads(body)
+        page = payload.get("page", "/")
     except (ValueError, AttributeError):
+        payload = {}
         page = "/"
     if not isinstance(page, str):
         page = "/"
@@ -219,29 +229,94 @@ def handler(event, context):
     now = datetime.datetime.now(datetime.timezone.utc)
     day = now.date().isoformat()
     expires_at = int((now + datetime.timedelta(days=90)).timestamp())
+    event_type = payload.get("event", "start") if isinstance(payload, dict) else "start"
+    session_id = payload.get("sessionId") if isinstance(payload, dict) else None
+    duration_seconds = payload.get("durationSeconds", 0) if isinstance(payload, dict) else 0
+    if not isinstance(duration_seconds, int) or isinstance(duration_seconds, bool):
+        duration_seconds = 0
+    duration_seconds = max(0, min(duration_seconds, 86400))
+
+    if event_type in {"heartbeat", "end"} and isinstance(session_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{16,100}", session_id):
+        session = sessions.get_item(Key={"sessionId": session_id}).get("Item")
+        if not session or session.get("day") != day or session.get("page") != page:
+            return {"statusCode": 204, "headers": response_headers, "body": ""}
+        previous_duration = int(session.get("reportedSeconds", 0))
+        if duration_seconds <= previous_duration:
+            return {"statusCode": 204, "headers": response_headers, "body": ""}
+        try:
+            dynamodb.transact_write_items(TransactItems=[
+                {
+                    "Update": {
+                        "TableName": os.environ["SESSIONS_TABLE"],
+                        "Key": {"sessionId": {"S": session_id}},
+                        "UpdateExpression": "SET #reported = :duration",
+                        "ConditionExpression": "#reported = :previous",
+                        "ExpressionAttributeNames": {"#reported": "reportedSeconds"},
+                        "ExpressionAttributeValues": {
+                            ":duration": {"N": str(duration_seconds)},
+                            ":previous": {"N": str(previous_duration)},
+                        },
+                    }
+                },
+                {
+                    "Update": {
+                        "TableName": os.environ["TABLE_NAME"],
+                        "Key": {"day": {"S": day}, "page": {"S": page}},
+                        "UpdateExpression": "ADD #spent.#ip :delta",
+                        "ConditionExpression": "attribute_exists(#day)",
+                        "ExpressionAttributeNames": {
+                            "#spent": "timeSpentSecondsByIp", "#ip": source_ip, "#day": "day"
+                        },
+                        "ExpressionAttributeValues": {":delta": {"N": str(duration_seconds - previous_duration)}},
+                    }
+                },
+            ])
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") in {"TransactionCanceledException", "ConditionalCheckFailedException"}:
+                return {"statusCode": 204, "headers": response_headers, "body": ""}
+            raise
+        return {"statusCode": 204, "headers": response_headers, "body": ""}
+
+    if event_type not in {"start", "visit"}:
+        return {"statusCode": 204, "headers": response_headers, "body": ""}
+
+    if isinstance(session_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{16,100}", session_id):
+        try:
+            sessions.put_item(
+                Item={"sessionId": session_id, "day": day, "page": page,
+                      "reportedSeconds": 0, "expiresAt": expires_at},
+                ConditionExpression="attribute_not_exists(sessionId)",
+            )
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+                return {"statusCode": 204, "headers": response_headers, "body": ""}
+            raise
+
     # DynamoDB cannot update a nested map key before the parent map exists.
     # Initialize it without replacing counts written by a concurrent request.
     table.update_item(
         Key={"day": day, "page": page},
-        UpdateExpression="SET #ipviews = if_not_exists(#ipviews, :empty)",
-        ExpressionAttributeNames={"#ipviews": "viewsByIp"},
+        UpdateExpression="SET #ipviews = if_not_exists(#ipviews, :empty), #visited = if_not_exists(#visited, :empty), #spent = if_not_exists(#spent, :empty)",
+        ExpressionAttributeNames={"#ipviews": "viewsByIp", "#visited": "lastVisitedAtByIp", "#spent": "timeSpentSecondsByIp"},
         ExpressionAttributeValues={":empty": {}},
     )
     table.update_item(
         Key={"day": day, "page": page},
-        UpdateExpression="SET #expiry = :expiry, #ipviews.#ip = if_not_exists(#ipviews.#ip, :zero) + :one ADD #count :one, #ips :ip_set",
+        UpdateExpression="SET #expiry = :expiry, #ipviews.#ip = if_not_exists(#ipviews.#ip, :zero) + :one, #visited.#ip = :visited_at ADD #count :one, #ips :ip_set",
         ExpressionAttributeNames={
             "#count": "views",
             "#ips": "ipAddresses",
             "#expiry": "expiresAt",
             "#ipviews": "viewsByIp",
             "#ip": source_ip,
+            "#visited": "lastVisitedAtByIp",
         },
         ExpressionAttributeValues={
             ":one": 1,
             ":zero": 0,
             ":ip_set": {source_ip},
             ":expiry": expires_at,
+            ":visited_at": now.isoformat(),
         },
     )
     return {"statusCode": 204, "headers": response_headers, "body": ""}

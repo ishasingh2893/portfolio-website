@@ -42,6 +42,21 @@ Resources:
         - AttributeName: ip
           KeyType: HASH
 
+  VisitSessions:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${AWS::StackName}-sessions'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: sessionId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: sessionId
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+
   VisitFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -54,6 +69,8 @@ Resources:
             TableName: !Ref VisitsTable
         - DynamoDBCrudPolicy:
             TableName: !Ref IpLookupCache
+        - DynamoDBCrudPolicy:
+            TableName: !Ref VisitSessions
         - Statement:
             - Effect: Allow
               Action: secretsmanager:GetSecretValue
@@ -66,6 +83,7 @@ Resources:
           TABLE_NAME: !Ref VisitsTable
           ALLOWED_ORIGIN: !Ref AllowedOrigin
           IP_LOOKUP_CACHE_TABLE: !Ref IpLookupCache
+          SESSIONS_TABLE: !Ref VisitSessions
           ABSTRACT_SECRET_ID: isha-portfolio/abstract-api-key
 
       Events:
@@ -113,3 +131,5 @@ Outputs:
     Value: !Sub 'https://${VisitApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/ip-info'
   VisitsTableName:
     Value: !Ref VisitsTable
+  VisitSessionsTableName:
+    Value: !Ref VisitSessions
